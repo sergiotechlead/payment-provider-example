@@ -7,10 +7,8 @@ import {
   PaymentProvider,
   RefundRequest,
   RefundResponse,
-  Refunds,
   SettlementRequest,
   SettlementResponse,
-  Settlements,
 } from '@vtex/payment-provider'
 import { VBase } from '@vtex/api'
 
@@ -18,6 +16,7 @@ import { randomString } from './utils'
 import { executeAuthorization } from './flow'
 
 const authorizationsBucket = 'authorizations'
+
 const persistAuthorizationResponse = async (
   vbase: VBase,
   resp: AuthorizationResponse
@@ -33,11 +32,7 @@ const getPersistedAuthorizationResponse = async (
     true
   )
 
-export default class TestSuiteApprover extends PaymentProvider {
-  // This class needs modifications to pass the test suit.
-  // Refer to https://help.vtex.com/en/tutorial/payment-provider-protocol#4-testing
-  // in order to learn about the protocol and make the according changes.
-
+export default class PaymentConnector extends PaymentProvider {
   private async saveAndRetry(
     req: AuthorizationRequest,
     resp: AuthorizationResponse
@@ -49,52 +44,86 @@ export default class TestSuiteApprover extends PaymentProvider {
   public async authorize(
     authorization: AuthorizationRequest
   ): Promise<AuthorizationResponse> {
-    if (this.isTestSuite) {
-      const persistedResponse = await getPersistedAuthorizationResponse(
-        this.context.clients.vbase,
-        authorization
-      )
+    const persistedResponse = await getPersistedAuthorizationResponse(
+      this.context.clients.vbase,
+      authorization
+    )
 
-      if (persistedResponse !== undefined && persistedResponse !== null) {
-        return persistedResponse
-      }
-
-      return executeAuthorization(authorization, response =>
-        this.saveAndRetry(authorization, response)
-      )
+    if (persistedResponse !== undefined && persistedResponse !== null) {
+      return persistedResponse
     }
 
-    throw new Error('Not implemented')
+    return executeAuthorization(authorization, (response: any) =>
+      this.saveAndRetry(authorization, response)
+    )
   }
 
   public async cancel(
     cancellation: CancellationRequest
   ): Promise<CancellationResponse> {
-    if (this.isTestSuite) {
-      return Cancellations.approve(cancellation, {
-        cancellationId: randomString(),
+    if (!cancellation.requestId) {
+      return Cancellations.manual(cancellation, {
+        code: 'cancel-manually',
+        message: 'Cancellation requires manual intervention',
       })
     }
 
-    throw new Error('Not implemented')
+    return Cancellations.approve(cancellation, {
+      cancellationId: randomString(),
+      message: 'Cancellation approved',
+    })
   }
 
   public async refund(refund: RefundRequest): Promise<RefundResponse> {
-    if (this.isTestSuite) {
-      return Refunds.deny(refund)
+    const isManual =
+      refund.merchantSettings?.find(s => s.name === 'refundType')?.value ===
+      'manual'
+
+    const requiresManual = isManual || refund.value > 1000
+
+    if (requiresManual) {
+      return {
+        paymentId: refund.paymentId,
+        refundId: null,
+        value: refund.value,
+        requestId: refund.requestId,
+        code: 'refund-manually',
+        message: 'Refund requires manual intervention',
+      }
     }
 
-    throw new Error('Not implemented')
+    return {
+      paymentId: refund.paymentId,
+      refundId: randomString(),
+      value: refund.value,
+      requestId: refund.requestId,
+      code: 'APPROVED',
+      message: 'Refund approved',
+    }
   }
 
   public async settle(
     settlement: SettlementRequest
   ): Promise<SettlementResponse> {
-    if (this.isTestSuite) {
-      return Settlements.deny(settlement)
+    if (settlement.value > 1_000_000) {
+      return {
+        paymentId: settlement.paymentId,
+        settleId: null,
+        value: settlement.value,
+        requestId: settlement.requestId,
+        code: 'DENIED',
+        message: 'Settlement value exceeds maximum allowed',
+      }
     }
 
-    throw new Error('Not implemented')
+    return {
+      paymentId: settlement.paymentId,
+      settleId: randomString(),
+      value: settlement.value,
+      requestId: settlement.requestId,
+      code: 'APPROVED',
+      message: 'Settlement approved',
+    }
   }
 
   public inbound: undefined

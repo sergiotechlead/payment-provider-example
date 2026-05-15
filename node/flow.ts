@@ -1,5 +1,4 @@
 import {
-  isBankInvoiceAuthorization,
   isCardAuthorization,
   isTokenizedCard,
   AuthorizationRequest,
@@ -7,125 +6,121 @@ import {
   Authorizations,
 } from '@vtex/payment-provider'
 
-import { randomString, randomUrl } from './utils'
+import { luhn, randomString } from './utils'
 
-type Flow =
-  | 'Authorize'
-  | 'Denied'
-  | 'Cancel'
-  | 'AsyncApproved'
-  | 'AsyncDenied'
-  | 'BankInvoice'
-  | 'Redirect'
+const COUNTRY_ACQUIRER: Record<string, string> = {
+  BRA: 'Cielo',
+  CHL: 'Transbank',
+  ARG: 'Prisma',
+  COL: 'Bancocolombia',
+  PER: 'VisaNet',
+}
 
-export const flows: Record<
-  Flow,
-  (
-    authorization: AuthorizationRequest,
-    retry: (response: AuthorizationResponse) => void
-  ) => AuthorizationResponse
-> = {
-  Authorize: request =>
-    Authorizations.approve(request, {
+type Retry = (response: AuthorizationResponse) => void
+
+export const executeAuthorization = (
+  request: AuthorizationRequest,
+  retry: Retry
+): AuthorizationResponse => {
+  const merchantSettings = (request as any).merchantSettings as
+    | Array<{ name: string; value: string }>
+    | undefined
+
+  const country =
+    merchantSettings?.find(s => s.name === 'countryOfOperation')?.value ?? 'BRA'
+
+  const acquirer = COUNTRY_ACQUIRER[country] ?? 'TestAcquirer'
+
+  // Redirect payment method (installments selector)
+  if ((request as any).paymentMethod === 'myRedirectPaymentMethod') {
+
+    const encodedReturn = encodeURIComponent((request as any).returnUrl ?? '')
+    const redirectUrl = `https://paymentprovider--valtech.myvtex.com/v1/payment-provider-protocol/installments?paymentId=${request.paymentId}&returnUrl=${encodedReturn}`
+
+    return Authorizations.redirect(request, {
+      delayToCancel: 21600,
+      redirectUrl,
+      tid: randomString(),
+    })
+  }
+
+  let cardNumber: string | null = null
+
+  if (isCardAuthorization(request)) {
+    const { card } = request
+    cardNumber = isTokenizedCard(card) ? null : card.number
+  }
+
+  // VTEX Test Suite magic cards
+  if (cardNumber === '4444333322221111') {
+    return Authorizations.approve(request, {
       authorizationId: randomString(),
       nsu: randomString(),
       tid: randomString(),
-    }),
+      acquirer,
+    })
+  }
 
-  Denied: request => Authorizations.deny(request, { tid: randomString() }),
+  if (cardNumber === '4444333322221112') {
+    return Authorizations.deny(request, { tid: randomString(), acquirer })
+  }
 
-  Cancel: (request, retry) => flows.Authorize(request, retry),
-
-  AsyncApproved: (request, retry) => {
+  if (cardNumber === '4222222222222224') {
     retry(
       Authorizations.approve(request, {
         authorizationId: randomString(),
         nsu: randomString(),
         tid: randomString(),
+        acquirer,
       })
     )
 
     return Authorizations.pending(request, {
-      delayToCancel: 1000,
+      delayToCancel: 21600,
       tid: randomString(),
     })
-  },
+  }
 
-  AsyncDenied: (request, retry) => {
-    retry(Authorizations.deny(request, { tid: randomString() }))
+  if (cardNumber === '4222222222222225') {
+    retry(Authorizations.deny(request, { tid: randomString(), acquirer }))
 
     return Authorizations.pending(request, {
-      delayToCancel: 1000,
+      delayToCancel: 21600,
       tid: randomString(),
     })
-  },
+  }
 
-  BankInvoice: (request, retry) => {
+  // Tokenized card → redirect flow (no number to validate)
+  if (cardNumber === null) {
+
+    const returnUrl = encodeURIComponent((request as any).returnUrl ?? '')
+    const redirectUrl = `https://paymentprovider--valtech.myvtex.com/v1/payment-provider-protocol/installments?paymentId=${request.paymentId}&returnUrl=${returnUrl}`
+
     retry(
       Authorizations.approve(request, {
         authorizationId: randomString(),
         nsu: randomString(),
         tid: randomString(),
-      })
-    )
-
-    return Authorizations.pendingBankInvoice(request, {
-      delayToCancel: 1000,
-      paymentUrl: randomUrl(),
-      tid: randomString(),
-    })
-  },
-
-  Redirect: (request, retry) => {
-    retry(
-      Authorizations.approve(request, {
-        authorizationId: randomString(),
-        nsu: randomString(),
-        tid: randomString(),
+        acquirer,
       })
     )
 
     return Authorizations.redirect(request, {
-      delayToCancel: 1000,
-      redirectUrl: randomUrl(),
+      delayToCancel: 21600,
+      redirectUrl,
       tid: randomString(),
     })
-  },
-}
-
-export type CardNumber =
-  | '4444333322221111'
-  | '4444333322221112'
-  | '4222222222222224'
-  | '4222222222222225'
-  | 'null'
-
-const cardResponses: Record<CardNumber, Flow> = {
-  '4444333322221111': 'Authorize',
-  '4444333322221112': 'Denied',
-  '4222222222222224': 'AsyncApproved',
-  '4222222222222225': 'AsyncDenied',
-  null: 'Redirect',
-}
-
-const findFlow = (request: AuthorizationRequest): Flow => {
-  if (isBankInvoiceAuthorization(request)) return 'BankInvoice'
-
-  if (isCardAuthorization(request)) {
-    const { card } = request
-    const cardNumber = isTokenizedCard(card) ? null : card.number
-
-    return cardResponses[cardNumber as CardNumber]
   }
 
-  return 'Authorize'
-}
+  // Luhn validation for all other cards
+  if (luhn(cardNumber)) {
+    return Authorizations.approve(request, {
+      authorizationId: randomString(),
+      nsu: randomString(),
+      tid: randomString(),
+      acquirer,
+    })
+  }
 
-export const executeAuthorization = (
-  request: AuthorizationRequest,
-  retry: (response: AuthorizationResponse) => void
-): AuthorizationResponse => {
-  const flow = findFlow(request)
-
-  return flows[flow](request, retry)
+  return Authorizations.deny(request, { tid: randomString(), acquirer })
 }

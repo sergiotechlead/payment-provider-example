@@ -1,9 +1,9 @@
 {
-  "name": "payment-provider-example",
-  "vendor": "vtex",
-  "version": "1.2.0",
-  "title": "Payment Provider Example",
-  "description": "Reference app for Payment-Provider protocol implementers",
+  "name": "payment-provider-protocol",
+  "vendor": "valtech",
+  "version": "1.0.0",
+  "title": "Payment Provider Protocol",
+  "description": "PPP connector with test suite, Swagger docs and status API",
   "builders": {
     "paymentProvider": "1.x",
     "node": "6.x",
@@ -22,8 +22,8 @@
     {
       "name": "outbound-access",
       "attrs": {
-        "host": "heimdall.vtexpayments.com.br",
-        "path": "/api/payment-provider/callback/*"
+        "host": "paymentprovider--valtech.myvtex.com",
+        "path": "/v1/payment-provider-protocol/*"
       }
     }
   ],

@@ -1,56 +1,40 @@
 {
-  "name": "TestSuitApprover",
+  "name": "PaymentProtocol",
+  "serviceUrl": "/v1/payment-provider-protocol",
   "paymentMethods": [
-    {
-      "name": "Visa",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "American Express",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Diners",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Elo",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Hipercard",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Mastercard",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "BankInvoice",
-      "allowsSplit": "onAuthorize"
-    }
+    { "name": "Visa",                     "allowsSplit": "onCapture" },
+    { "name": "Mastercard",               "allowsSplit": "onCapture" },
+    { "name": "American Express",         "allowsSplit": "onCapture" },
+    { "name": "Discover",                 "allowsSplit": "onCapture" },
+    { "name": "JCB",                      "allowsSplit": "onCapture" },
+    { "name": "Diners",                   "allowsSplit": "onCapture" },
+    { "name": "Elo",                      "allowsSplit": "onCapture" },
+    { "name": "Hipercard",                "allowsSplit": "onCapture" },
+    { "name": "Aura",                     "allowsSplit": "onCapture" },
+    { "name": "Benricompras",             "allowsSplit": "onCapture" },
+    { "name": "Credz",                    "allowsSplit": "onCapture" },
+    { "name": "Cabal",                    "allowsSplit": "onCapture" },
+    { "name": "BankInvoice",              "allowsSplit": "onAuthorize" },
+    { "name": "myRedirectPaymentMethod",  "allowsSplit": "disabled" }
   ],
   "customFields": [
     {
-      "name": "Client ID",
-      "type": "text"
-    },
-    {
-      "name": "Secret Token",
-      "type": "password"
-    },
-    {
-      "name": "Currency",
+      "name": "countryOfOperation",
       "type": "select",
       "options": [
-        {
-          "text": "BRL",
-          "value": "1"
-        },
-        {
-          "text": "USD",
-          "value": "2"
-        }
+        { "text": "Brazil",    "value": "BRA" },
+        { "text": "Chile",     "value": "CHL" },
+        { "text": "Argentina", "value": "ARG" },
+        { "text": "Colombia",  "value": "COL" },
+        { "text": "Peru",      "value": "PER" }
+      ]
+    },
+    {
+      "name": "refundType",
+      "type": "select",
+      "options": [
+        { "text": "Automatic", "value": "automatic" },
+        { "text": "Manual",    "value": "manual" }
       ]
     }
   ]

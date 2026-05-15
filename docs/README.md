@@ -1,448 +1,376 @@
-# Payment Provider Framework (IO)
+# Payment Provider Protocol — `valtech.payment-provider-protocol`
 
-## ⚠️ Disclaimer
+A fully-featured VTEX IO payment connector built on the Payment Provider Protocol (PPP). It simulates an acquirer with support for the VTEX test suite, card validation, async authorization flows, redirect-based installment selection, a health endpoint, and interactive Swagger documentation.
 
-This is a feature in BETA stage, which means it's on a testing phase. In case there is a new scenario that PPF is not ready, our team will take some time to perform an investigation. If it's a case that need the development of anything new, this will enter the process of prioritization of the product team. This can take some time, so we don't recommend the use of this Beta version of PPF for connectors related to stores with rollout date close (less than 3 months).
+---
 
-## 🐣 Getting Started
+## Table of Contents
 
-### ⬇️ Cloning base repository
+- [Overview](#overview)
+- [Architecture](#architecture)
+- [Setup & Development](#setup--development)
+- [Configuration](#configuration)
+  - [Merchant Settings](#merchant-settings)
+  - [Country → Acquirer Mapping](#country--acquirer-mapping)
+- [Supported Payment Methods](#supported-payment-methods)
+- [Authorization Flow](#authorization-flow)
+  - [Magic Test Cards](#magic-test-cards)
+  - [Luhn Validation](#luhn-validation)
+  - [Redirect Payment Method](#redirect-payment-method)
+  - [Tokenized Cards](#tokenized-cards)
+  - [Async / Retry Flow](#async--retry-flow)
+- [Cancellation](#cancellation)
+- [Refund](#refund)
+- [Settlement](#settlement)
+- [Custom Endpoints](#custom-endpoints)
+  - [GET /v1/payment-provider-protocol/](#get-v1status)
+  - [GET /v1/payment-provider-protocol/openapi.json](#get-v1openapijson)
+  - [GET /v1/payment-provider-protocol/swagger-ui](#get-v1swagger-ui)
+  - [GET /v1/payment-provider-protocol/installments](#get-v1installments)
+  - [POST /v1/payment-provider-protocol/installments](#post-v1installments)
+- [Project Structure](#project-structure)
+- [Known Constraints](#known-constraints)
 
-If you're starting a brand new project, we recommend you clone [the example repository](https://github.com/vtex-apps/payment-provider-example), as it already has all the basic configuration setup.
+---
 
-### 🆕 Updating project
+## Overview
 
-Your first step should be to run the following command on your node folder:
+`valtech.payment-provider-protocol` is a reference implementation of a VTEX IO payment connector. It is designed to pass the VTEX Payment Provider test suite out of the box and demonstrates the core patterns needed to build a production-grade connector:
+
+- Synchronous approval and denial via magic test cards
+- Asynchronous authorization using the VBase + callback retry pattern
+- Redirect-based payment flow with a browser installment selector
+- Luhn algorithm validation for non-magic card numbers
+- Country-aware acquirer name selection
+- Configurable refund behavior (automatic vs. manual)
+- OpenAPI 3.0 documentation served directly from the app
+
+---
+
+## Architecture
 
 ```
-yarn add @vtex/payment-provider
+manifest.json                  — App identity, builders, policies
+paymentProvider/
+  configuration.json           — Connector name, payment methods, custom admin fields
+node/
+  index.ts                     — Service entry point; wires connector + custom routes
+  connector.ts                 — PaymentProvider subclass (authorize/cancel/refund/settle)
+  flow.ts                      — Authorization decision engine
+  utils.ts                     — randomString(), luhn()
+  swagger.ts                   — OpenAPI spec builder + Swagger UI route handler
+  status.router.ts             — Health check route handler
+  installments.router.ts       — Installment selector (GET renders form, POST saves & redirects)
+  service.json                 — Custom route declarations required by the VTEX IO runtime
+  package.json                 — Dependencies including swagger-jsdoc, swagger-ui-dist
+docs/
+  README.md                    — This file
 ```
 
-Afterwards, go to your ***package.json*** and make sure it has been added as a dependency with the correct version:
+**Key architectural decisions:**
 
+- **`PaymentProviderService`** from `@vtex/payment-provider` automatically exposes the standard PPP routes (`/payments`, `/settlements`, `/refunds`, `/cancellations`). The `paymentProvider` builder additionally auto-generates `/manifest` and `/payment-methods` from `configuration.json`. No manual route declaration is needed for any of these.
+
+- **Custom routes** (`/v1/payment-provider-protocol/`, `/v1/payment-provider-protocol/openapi.json`, `/v1/payment-provider-protocol/swagger-ui`, `/v1/payment-provider-protocol/installments`) are declared in `node/service.json` with named keys that match the exported handler objects in the source files. The VTEX IO runtime uses those names to dispatch requests to the correct handler.
+
+- **VBase** (VTEX's managed key-value store) is used to persist `AuthorizationResponse` objects between the initial authorization call and the gateway's retry. This is the only durable state the connector maintains.
+
+---
+
+## Setup & Development
+
+**Prerequisites:** VTEX CLI (`vtex`), Node.js, Yarn.
+
+```bash
+# Install dependencies
+cd node
+yarn install
+
+# Link the app to a development workspace
+vtex use my-workspace
+vtex link
 ```
-"@vtex/payment-provider": "1.x",
-```
 
-Also check in the ***package.json*** is the version of vtex/api, which should be listed in the *devDependencies* as follows:
-
-```
-"@vtex/api": "6.x",
-```
-
-(When linking your app, this version might get updated to a **later 6.x** version, which is fine.)
-
-In case it's not listed as a **devDependency**, run the following command on your node folder:
-
-```
-yarn add -D @vtex/api
-```
-
-> ℹ️ **Info**: If you get any type errors or conflicts in your project related to @vtex/api, follow these steps to resolve the problem: delete the **node_modules** folder and the **yarn.lock** file from both your project root and your project's **node** folder, then run the command **yarn install -f** in both folders.  
-
-Lastly, in your ***manifest.json,*** you should check the ***builders*** section, in which you must include the ***paymentProvider*** in it's current version:
+**Important:** After installing or updating dependencies in `node/`, the `@opentelemetry/api` package must be pinned to `1.0.4` to avoid TypeScript parse errors in the VTEX builder-hub (which uses TypeScript 3.x internally). This is handled automatically via the `resolutions` field in `node/package.json`:
 
 ```json
-"builders": {
-  "node": "6.x", 
-  "paymentProvider": "1.x"
+"resolutions": {
+  "@opentelemetry/api": "1.0.4"
 }
 ```
 
-> ℹ️ **Info**: This will add policies to callback the Payment Gateway APIs and also expose Payment Provider protocol routes.
+If you add new packages and see parse-level TypeScript errors from inside `node_modules/@opentelemetry`, run:
 
-
-Now, in order to create your service, you must implement your payment provider connector and the service itself. To help you with them, keep reading the next sections.
-
-## 💳 Payment Provider
-
-This is an abstract class with the signatures of the routes functions required in your connector, according to the [protocol](https://help.vtex.com/en/tutorial/payment-provider-protocol).
-
-You must create a new class extending the `PaymentProvider`, which must implement a function for each route. The functions will receive the request body (when there is one) as a parameter and the response must be returned as an object, such as the example shown below:
-
-```tsx
-import {
-	PaymentProvider,
-	// ...
-} from '@vtex/payment-provider'
-
-class YourPaymentConnector extends PaymentProvider {
-
-	// ... implementation of the other routes functions
-}
+```bash
+cd node
+npx yarn install
 ```
 
-Typescript should automatically check for typing errors, but if you need, you can check the requests and responses signatures [here](https://developers.vtex.com/vtex-developer-docs/reference/payment-flow).
+The `yarn.lock` is what enforces the resolution; `npm install` will not apply it.
 
-### 🏗️ Payment Provider Builder
+---
 
-In order to specify which payment methods the connector will accept to process, you need to create a folder named ***paymentProvider*** using the following folder structure
+## Configuration
 
-```markdown
-node
-paymentProvider
-manifest.json
+### Merchant Settings
+
+The connector exposes two configuration fields in the VTEX admin affiliation panel, declared in `paymentProvider/configuration.json`:
+
+| Field | Type | Options | Default | Description |
+|---|---|---|---|---|
+| `countryOfOperation` | select | BRA, CHL, ARG, COL, PER | BRA | Determines which acquirer name is reported in authorization responses |
+| `refundType` | select | automatic, manual | automatic | Controls whether refunds are processed automatically or require manual intervention |
+
+### Country → Acquirer Mapping
+
+The `countryOfOperation` setting maps directly to the acquirer name included in authorization responses:
+
+| Country Code | Acquirer |
+|---|---|
+| BRA | Cielo |
+| CHL | Transbank |
+| ARG | Prisma |
+| COL | Bancocolombia |
+| PER | VisaNet |
+
+If the setting is missing or has an unrecognized value, the acquirer defaults to `TestAcquirer`.
+
+---
+
+## Supported Payment Methods
+
+Declared in `paymentProvider/configuration.json` under `paymentMethods`. All card-based methods support split on capture; BankInvoice supports split on authorize; the redirect method has split disabled.
+
+| Payment Method | Split |
+|---|---|
+| Visa | onCapture |
+| Mastercard | onCapture |
+| American Express | onCapture |
+| Discover | onCapture |
+| JCB | onCapture |
+| Diners | onCapture |
+| Elo | onCapture |
+| Hipercard | onCapture |
+| Aura | onCapture |
+| Benricompras | onCapture |
+| Credz | onCapture |
+| Cabal | onCapture |
+| BankInvoice | onAuthorize |
+| myRedirectPaymentMethod | disabled |
+
+---
+
+## Authorization Flow
+
+The authorization logic lives in `node/flow.ts` (`executeAuthorization`). The decision tree is evaluated in this order:
+
+1. Read `countryOfOperation` from merchant settings → resolve acquirer name
+2. If `paymentMethod === 'myRedirectPaymentMethod'` → redirect flow (see below)
+3. Extract the card number (null for tokenized cards)
+4. Evaluate magic test cards by number
+5. If card is tokenized (null number) → async redirect flow
+6. All other cards → Luhn validation → approve or deny
+
+### Magic Test Cards
+
+These card numbers are part of the VTEX Payment Provider test suite and produce deterministic outcomes regardless of the Luhn check:
+
+| Card Number | Behavior |
+|---|---|
+| `4444333322221111` | **Synchronous approval** — returns `approved` immediately |
+| `4444333322221112` | **Synchronous denial** — returns `denied` immediately |
+| `4222222222222224` | **Async approval** — returns `pending`, schedules callback with `approved` |
+| `4222222222222225` | **Async denial** — returns `pending`, schedules callback with `denied` |
+
+### Luhn Validation
+
+Any card number that does not match a magic card is validated using the standard Luhn (mod-10) algorithm (`node/utils.ts`):
+
+- Valid Luhn checksum → `approved`
+- Invalid Luhn checksum → `denied`
+
+Most real card numbers pass Luhn. Test cards with arbitrary numbers will be denied if they don't pass the check.
+
+### Redirect Payment Method
+
+When the payment method is `myRedirectPaymentMethod`, the connector immediately responds with a redirect to the installment selector page:
+
+```
+https://{workspace}--{account}.myvtex.com/v1/payment-provider-protocol/installments?paymentId={id}&returnUrl={encoded}
 ```
 
-Then, inside **_paymentProvider_** folder you must create a file named ***configuration.json***
+The browser lands on a form where the buyer selects 1x, 2x, 3x, 6x, or 12x installments. On submission the selection is persisted to VBase and the buyer is redirected back to the checkout's `returnUrl`. The authorization has a 6-hour cancellation deadline (`delayToCancel: 21600`).
 
-```markdown
-node
-paymentProvider
-   |--configuration.json
-manifest.json
-```
+### Tokenized Cards
 
-Next, declare the accepted payment methods, for instance:
+When the card number is `null` (a tokenized card — the gateway holds the PAN, not the connector), the connector:
 
+1. Schedules an async callback with an `approved` response (saved to VBase)
+2. Returns a redirect to the installment selector page
+
+This combines the redirect UX with the async flow.
+
+### Async / Retry Flow
+
+For async outcomes (`4222222222222224`, `4222222222222225`, tokenized cards), the connector:
+
+1. Calls `saveAndRetry(request, finalResponse)`:
+   - Persists `finalResponse` to VBase under the bucket `authorizations` keyed by `paymentId`
+   - Calls `this.callback(request, finalResponse)` to signal the gateway to retry
+2. Returns `Authorizations.pending(...)` to the current request
+
+On the gateway's retry, `authorize()` checks VBase first. If a persisted response exists it returns it immediately, short-circuiting all decision logic. This guarantees consistent responses across retries.
+
+---
+
+## Cancellation
+
+Implemented in `connector.ts` → `cancel()`.
+
+| Condition | Outcome |
+|---|---|
+| `cancellation.requestId` is absent or falsy | **Manual** — returns `cancel-manually` code; operator must cancel in the acquirer portal |
+| `cancellation.requestId` is present | **Automatic approval** — generates a random `cancellationId` and returns it |
+
+---
+
+## Refund
+
+Implemented in `connector.ts` → `refund()`.
+
+| Condition | Outcome |
+|---|---|
+| `refundType` merchant setting is `manual` | **Manual** — returns `refund-manually` code; `refundId` is `null` |
+| `refund.value > 1000` | **Manual** — same as above, regardless of `refundType` setting |
+| All other cases | **Automatic approval** — generates a random `refundId`, returns `APPROVED` |
+
+The value threshold (> 1000) is currency-unit agnostic (no currency conversion is performed).
+
+---
+
+## Settlement
+
+Implemented in `connector.ts` → `settle()`.
+
+| Condition | Outcome |
+|---|---|
+| `settlement.value > 1,000,000` | **Denied** — returns `DENIED` code; `settleId` is `null` |
+| All other cases | **Approved** — generates a random `settleId`, returns `APPROVED` |
+
+---
+
+## Custom Endpoints
+
+All custom endpoints are declared in `node/service.json` and are publicly accessible (no authentication required).
+
+### GET /v1/payment-provider-protocol/
+
+Returns a health-check payload in JSON.
+
+**Response `200 application/json`:**
 ```json
 {
-  "name": "MyConnector",
-  "paymentMethods": [
-    {
-      "name": "Visa",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "American Express",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Diners",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Elo",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Hipercard",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Mastercard",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "BankInvoice",
-      "allowsSplit": "onAuthorize"
-    }
-  ]
+  "status": "healthy",
+  "version": "1.0.0",
+  "name": "payment-provider-protocol",
+  "timestamp": "2024-01-15T10:30:00.000Z",
+  "memoryUsage": { "rss": 0, "heapTotal": 0, "heapUsed": 0, "external": 0 },
+  "uptime": 12345.67,
+  "environment": "production"
 }
 ```
 
-By doing this you don't need to declare **_/manifest_** or **_/payment-methods_** route, it will be implemented automatically by the builder.
+Use this endpoint to verify the service is running and to check its reported version before and after deployments.
 
-### ⚙️️ Overriding Default Routes
+---
 
-You can also override the default generated routes by redeclaring it on ***service.json***
+### GET /v1/payment-provider-protocol/openapi.json
 
-```json
-{
-  "memory": 256,
-  "ttl": 10,
-  "timeout": 10,
-  "minReplicas": 2,
-  "maxReplicas": 3,
-  "routes": {
-    "authorize": {
-      "path": "/_v/api/my-connector/payments",
-      "public": true
-    },
-    "cancel": {
-      "path": "/_v/api/my-connector/payments/:paymentId/cancellations",
-      "public": true
-    },
-    "settle": {
-      "path": "/_v/api/my-connector/payments/:paymentId/settlements",
-      "public": true
-    },
-    "refund": {
-      "path": "/_v/api/my-connector/payments/:paymentId/refunds",
-      "public": true
-    },
-    "inbound": {
-      "path": "/_v/api/my-connector/payments/:paymentId/inbound/hooks",
-      "public": true
-    }
-  }
-}
+Returns the full OpenAPI 3.0 specification for the connector as a JSON object.
+
+The spec is built at startup by `swagger-jsdoc` and includes:
+- Security schemes (`X-Provider-API-AppKey`, `X-Provider-API-AppToken`)
+- Schema definitions for `PaymentAuthorizationRequest`, `AuthorizationResponse`, and `StatusResponse`
+- Server variable templates for `{workspace}` and `{account}`
+
+---
+
+### GET /v1/payment-provider-protocol/swagger-ui
+
+Serves an interactive Swagger UI page pre-loaded with the connector's OpenAPI spec (`/v1/payment-provider-protocol/openapi.json`). Open this in a browser to browse and test endpoints.
+
+**Response:** `text/html` — the Swagger UI single-page application.
+
+---
+
+### GET /v1/payment-provider-protocol/installments
+
+Renders an HTML form allowing the buyer to select the number of installments.
+
+**Query parameters:**
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `paymentId` | string | yes | The payment transaction ID |
+| `returnUrl` | string | yes | URL to redirect to after installment selection |
+
+**Response:** `text/html` — a styled form with options: 1x (No interest), 2x, 3x, 6x, 12x.
+
+---
+
+### POST /v1/payment-provider-protocol/installments
+
+Receives the installment selection from the form, persists it to VBase, and redirects the buyer back to checkout.
+
+**Request body (form-encoded):**
+
+| Field | Type | Description |
+|---|---|---|
+| `paymentId` | string | The payment transaction ID |
+| `returnUrl` | string | Destination after saving |
+| `installments` | string | Selected number (e.g., `"3"`) |
+
+**Behavior:**
+1. Reads the body via `co-body`
+2. Saves `{ installments, savedAt: <ISO timestamp> }` to VBase under bucket `paymentId`, key `"installments"`
+3. Responds with a `302` redirect to `returnUrl`
+
+---
+
+## Project Structure
+
+```
+payment-provider-example/
+├── manifest.json
+├── paymentProvider/
+│   └── configuration.json        # Connector name, payment methods, custom fields
+├── node/
+│   ├── index.ts                  # PaymentProviderService entry point
+│   ├── connector.ts              # authorize / cancel / refund / settle
+│   ├── flow.ts                   # Authorization decision engine
+│   ├── utils.ts                  # randomString, luhn
+│   ├── swagger.ts                # OpenAPI spec + Swagger UI handler
+│   ├── status.router.ts          # Health endpoint
+│   ├── installments.router.ts    # Installment selector (GET + POST)
+│   ├── service.json              # Custom route declarations
+│   ├── package.json              # Dependencies & @opentelemetry resolution
+│   └── tsconfig.json             # TypeScript 3.9.7 config
+└── docs/
+    └── README.md
 ```
 
-Then you must specify which is the new `serviceUrl` on **_paymentProvider/configuration.json_**
+---
 
-```json
-{
-  "name": "MyConnector",
-  "serviceUrl": "/_v/api/my-connector",
-  "paymentMethods": [
-    {
-      "name": "Visa",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "American Express",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Diners",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Elo",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Hipercard",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "Mastercard",
-      "allowsSplit": "onCapture"
-    },
-    {
-      "name": "BankInvoice",
-      "allowsSplit": "onAuthorize"
-    }
-  ]
-}
-```
-> ⚠️ **Important**: Prefer using default generated routes!
+## Known Constraints
 
-### ⚙️️ Overriding the Manifest Route
+**TypeScript version:** The VTEX builder-hub uses TypeScript 3.x to compile IO apps. `@opentelemetry/api >= 1.5` introduced `export { value, type X }` mixed syntax (a TypeScript 4.5+ feature), which causes a parse error — not a type error — so `skipLibCheck` does not help. The `resolutions` field in `node/package.json` pins `@opentelemetry/api` to `1.0.4` to avoid this.
 
-The manifest route is special, it is automatically generated by the builder, our payment gateway exposes it as a proxy of your app.
+**No `package.json` at runtime:** VTEX IO's service sandbox does not bundle `package.json` alongside the compiled output. Any `require('./package.json')` call will throw at runtime. The app version is therefore hardcoded as `const APP_VERSION = '1.0.0'` in both `swagger.ts` and `status.router.ts`.
 
-Generally speaking, the manifest route makes no difference at runtime, and if you have a use case to override the default route tell us.
+**Route naming:** VTEX IO's `ServiceConfig.routes` uses named string keys (e.g., `openapi`, `status`) that must match the keys declared in `service.json`. The format `'GET /path': handler` is not supported and will cause a runtime routing error.
 
-But, if you want to override it anyway you have to add special parameters on it:
+**`inbound` not implemented:** This connector sets `public inbound: undefined`. Inbound webhook handling is not required for the current use cases.
 
-```json
-{
-  "memory": 256,
-  "ttl": 10,
-  "timeout": 10,
-  "minReplicas": 2,
-  "maxReplicas": 3,
-  "routes": {
-    "manifest": {
-        "path": "/_v/api/my-connector/manifest",
-        "handler": "vtex.payment-gateway@1.x/providerManifest",
-        "headers": {
-          "x-provider-app": "$appVendor.$appName@$appVersion"
-        },
-        "public": true
-      }
-  }
-}
-```
-
-Pay attention on `x-provider-app`. It should be updated every time that your major changes. Example:
-
-- `vtex.payment-provider-example@1.2.3` should be `vtex.payment-provider-example@1.2.3`
-
-The same applies to payment-methods route.
-
-You can also omit the `handler` and `headers` parameters, by doing it you will need to implement it by your own
-
-
-### ⚙️ Available Configurable Options
-
-Along with manifest fields (`paymentMethods` and `customFields`) there are another configurable options:
-
-- `serviceUrl` _(required, default: auto-generated for IO Connectors)_
-    - A valid url (can include relative paths)
-- `implementsOAuth` _(default: **false**)_
-    - ***true*** - The provider implements the configuration flow supporting OAuth.
-    - ***false*** - The provider dosnt implements the configuration flow
-- `implementsSplit` _(default: **false**)_
-    - ***true*** - The provider implements can receive recipients on payment flow (capture or authorization)
-    - ***false*** - The provider doesn't implements the split flow
-- `usesProviderHeadersName` _(default: ***true***, for IOConnectors it should be true)_
-    - ***true*** - The provider will reiceve appKey and appToken headers as ```"x-provider-api-appKey"``` & `"x-provider-api-appToken"`
-    - ***false*** - The provider will reiceve appKey and appToken headers as `"x-vtex-api-appKey"` & `"x-vtex-api-appToken"`
-- `usesAntifraud` _(default: **false**)_
-    - ***true*** - The provider can be used along antifrauds.
-    - ***false*** - The provider can't be used along antifrauds
-- `usesBankInvoiceEnglishName` _(**default**: false)_
-- `name` (required)
-    - The connector name
-- `usesSecureProxy` _(**default**: true)_
-    - ***true*** - The provider can process payment without being PCI-Certified, the connector will receive a secureProxyUrl on createPayment flow, and the card encrypted data.
-    - ***false*** - The provider MUST be a PCI-Certified entity, and we should receive the AoC containing the provided serviceUrl. Apps implemented within VTEX IO cannot have the secureProxy disabled, this option only works for a configuration app.
-- `requiresDocument` _(**default**: false)_
-    - ***true*** - The customer must include the card holder document on checkout. A new field will appear on checkout form.
-    - ***false*** - The customer doesn't need to include card holder document.
-- `acceptSplitPartialRefund` _(**default**: false)_
-    - ***true*** - Partial refund will be sent when payment split occurs.
-    - ***false*** - The connector couldn't process partial refund when payment split occurs.
-- `usesAutoSettleOptions` _(**default**: false)_
-    - ***true*** - The client will be able to choose the behaviour of the auto settlement in the VTEX admin configurations of the provider. The options available are the following: Use behavior recommended by the payment processor, Automatic capture immediately after payment authorization, Automatic capture immediately after anti-fraud analysis, Deactivated: Not automatically captured.
-    - ***false*** - The connector won't have this dropdown configuration field for auto settlement.
-
-
-### 🔁 Request a retry from Payment Gateway
-
-A retry is required in order to develop your connector according to the [protocol](https://help.vtex.com/en/tutorial/payment-provider-protocol), so we built a function, which can be invoked like shown below:
-
-```tsx
-this.retry(request)
-```
-
-Callback flow is replaced by retry flow. Payment Providers implemented using VTEX IO are not able to callback the Payment Gateway with the Payment status updated. Instead, the retry flow allow the connector to ask the Payment Gateway to call create payment route again.
-The connector should be able to respond approved/denied consistently.
-
-![image](https://user-images.githubusercontent.com/5839364/138521406-fe3875c1-92ae-4064-aafe-c4c5de56427e.png)
-
-### 💵 Payment Provider Service
-
-This is a class that extends the Service from `@vtex/api`. You must invoke it passing the developed connector as a property of the first parameter and it will automatically setup the required routes for you.
-
-```tsx
-import {
-	PaymentProviderService,
-} from '@vtex/payment-provider'
-
-new PaymentProviderService({
-	connector: YourPaymentConnector,
-})
-```
-
-By default, the Payment Provider Service declares the following routes:
-
-- /payment-methods
-- /manifest
-- /payments
-- /settlements
-- /refunds
-- /cancellations
-- /inbounds
-
-If your service requires any extra routes, you must declare them separately and use them as parameters:
-
-```tsx
-new PaymentProviderService({
-	routes: newRoutes,
-	connector: YourPaymentConnector,
-})
-```
-
-If your connector requires any extra clients, you must also pass them in the parameters along with the connector:
-
-```tsx
-new PaymentProviderService({
-	clients: NewClients,
-	connector: YourPaymentConnector,
-})
-```
-
-### 🔒 Using Secure Proxy
-
-Those who aren't PCI-certified, could use Secure Proxy to make calls to a PCI-Certified endpoint.
-
-> ⚠️ **Important**: The endpoint must be allowed by VTEX Secure Proxy by sending the AOC with the wanted endpoint.
-
-> ⚠️ **Important**: Currently we only accept two Content-Types: `application/json` or `application/x-www-form-urlencoded`. Any other Content-Type will not be supported by the Secure Proxy.
-
-In order to make calls over our Secure Proxy, you must:
-
-1. Extend `SecureExternalClient` abstract class. In the code example below, it means that VTEX allows `http://my-pci-certified-domain.com` as one of the trusted destinations by receiving its AOC.
-
-    ```tsx
-    import { SecureExternalClient } from '@vtex/payment-provider'
-    import type {
-      InstanceOptions,
-      IOContext
-    } from '@vtex/api'
-    export class MyPCICertifiedClient extends SecureExternalClient {
-      constructor(protected context: IOContext, options?: InstanceOptions) {
-        super('http://my-pci-certified-domain.com', context, options)
-      }
-      // ...
-    }
-    ```
-   
-2. Set secure proxy URL on the request that you want to be proxied:
-
-    ```tsx
-    import { SecureExternalClient, CardAuthorization } from '@vtex/payment-provider'
-    import type {
-      InstanceOptions,
-      IOContext,
-      RequestConfig,
-    } from '@vtex/api'
-    
-    export class MyPCICertifiedClient extends SecureExternalClient {
-      constructor(protected context: IOContext, options?: InstanceOptions) {
-        super('http://my-pci-certified-domain.com', context, options)
-      }
-    
-      public myPCIEndpoint = (cardRequest: CardAuthorization) => {
-            return this.http.post(
-                'my-pci-endpoint',
-          {
-                    holder: cardRequest.holderToken,
-                    number: cardRequest.numberToken,
-                  expiration: cardRequest.expiration,
-                csc: cardRequest.cscToken
-          },
-          {
-                    headers: {
-                Authorization: 'my-pci-endpoint-authorization',
-            },
-                    secureProxy: cardRequest.secureProxyUrl,
-          } as RequestConfig
-        )
-      }
-    }
-    ```
-    
-    > ℹ️ **Info**: SecureProxyURL is received on createPayment flow
-
-## 🛍️ Placing an Order with your new Connector
-
-Now that we have a new connector ready to be use, we can test it entirely in the production flow 
-using your store's checkout. To submit a request to add an account to test IO connectors, you can use the workflow "**_Allow Account to test_**"
-in the `#provider-review` slack channel.
-
-> ❗**Attention**: The account **MUST BE ALLOWED** to use IO Connectors! 
-
-> ❗**Attention**: For processing NEW payment methods, their creation must be requested!
-
-A prerequisite for this step is to have products for sale at your store for testing
-
-1. Launch a beta version of your connector, e.g. `vtex.payment-provider-test@0.1.0-beta`
-2. Install the beta version on `master` workspace (wait ~1 hour)
-3. Go to `https://${account}.myvtex.com/admin/pci-gateway/#/affiliations/vtex-payment-provider-test-v0/`
-    
-    The format is: `${vendor}-${appName}-${appMajor}`
-    
-    ![new-configuration-production](https://user-images.githubusercontent.com/27698855/116406925-91d7ab80-a807-11eb-9a26-44e2f418df9d.png)
-
-4. Change the toggle configuration to `Test`
-
-5. Click save and refresh page
-
-6. Enter again in the saved configuration and you will notice that a new field appears, called `workspace`
-
-7. Set the `workspace` as you wish (you can leave it as `master`)
-
-    ![new-configuration-test](https://user-images.githubusercontent.com/27698855/116406935-94d29c00-a807-11eb-80c6-190e8fd6d373.png)
-
-8. Configure a payment condition with your newly created connector and wait 10 minutes to appear on checkout!
-
-## 📖 Making your connector available to everyone
-
-> ⚠️ **Important**: If you want to make your connector available to all accounts, make sure to have the billing options field in your manifest
-
-The publication process is made via app store, more info on how to do that here: 
-
-[Submitting your app in the VTEX app store](https://developers.vtex.com/vtex-developer-docs/docs/vtex-io-documentation-submitting-your-app-in-the-vtex-app-store)
-
-After the homolog step is complete, your app needs to be installed in the account that wants to use it, and after that, a new affiliation will be available to configure it.
-
-The app should be available at `apps.vtex.com`.
-
-## 📄Upcoming documentation
-
- - [Add vbase client to persist responses](https://github.com/vtex-apps/payment-provider-example/pull/30)
+**VBase bucket layout:**
+- `authorizations` / `{paymentId}` → `AuthorizationResponse` (used by async retry flow)
+- `{paymentId}` / `"installments"` → `{ installments, savedAt }` (used by redirect installment flow)

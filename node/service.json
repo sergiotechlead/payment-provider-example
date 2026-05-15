@@ -1,0 +1,61 @@
+{
+  "memory": 256,
+  "ttl": 10,
+  "timeout": 10,
+  "minReplicas": 2,
+  "maxReplicas": 3,
+  "routes": {
+    "manifest": {
+      "path": "/v1/payment-provider-protocol/manifest",
+      "handler": "vtex.payment-gateway@1.x/providerManifest",
+      "headers": {
+        "x-provider-app": "$appVendor.$appName@$appVersion"
+      },
+      "public": true
+    },
+    "paymentMethods": {
+      "path": "/v1/payment-provider-protocol/payment-methods",
+      "handler": "vtex.payment-gateway@1.x/providerPaymentMethods",
+      "headers": {
+        "x-provider-app": "$appVendor.$appName@$appVersion"
+      },
+      "public": true
+    },
+    "authorize": {
+      "path": "/v1/payment-provider-protocol/payments",
+      "public": true
+    },
+    "cancel": {
+      "path": "/v1/payment-provider-protocol/payments/:paymentId/cancellations",
+      "public": true
+    },
+    "settle": {
+      "path": "/v1/payment-provider-protocol/payments/:paymentId/settlements",
+      "public": true
+    },
+    "refund": {
+      "path": "/v1/payment-provider-protocol/payments/:paymentId/refunds",
+      "public": true
+    },
+    "inbound": {
+      "path": "/v1/payment-provider-protocol/payments/:paymentId/inbound/:action",
+      "public": true
+    },
+    "openapi": {
+      "path": "/v1/payment-provider-protocol/openapi.json",
+      "public": true
+    },
+    "swaggerUi": {
+      "path": "/v1/payment-provider-protocol/swagger-ui",
+      "public": true
+    },
+    "status": {
+      "path": "/v1/payment-provider-protocol",
+      "public": true
+    },
+    "installments": {
+      "path": "/v1/payment-provider-protocol/installments",
+      "public": true
+    }
+  }
+}
